@@ -7,7 +7,8 @@ import sys
 
 
 from conftest import EXAMPLES_ROOT, SRC_DIR
-from process_instance import CSV_FIELDS, default_output_dir, process_instance
+from process_instance import default_output_dir, process_instance
+from results_io import CSV_FIELDS
 from run_benchmark import discover_instances
 
 INSTANCE_DIR = os.path.join(EXAMPLES_ROOT, "4-4-4", "1")
