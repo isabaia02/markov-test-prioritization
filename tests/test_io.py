@@ -1,15 +1,12 @@
-"""Testes dos leitores: fsm_model_io, plain_fsm_io e suite_io."""
+"""Testes dos leitores (fsm_model_io, plain_fsm_io, suite_io) e da
+reconstrução de caminhos (prioritization.paths)."""
 
 import pytest
 
 from fsm_model_io import load_fsm
 from plain_fsm_io import load_kiss_fsm, validate_against_fsm
-from suite_io import (
-    SUITE_FILE_BY_METHOD,
-    build_input_index,
-    load_suite,
-    rebuild_path,
-)
+from prioritization.paths import build_input_index, rebuild_path
+from suite_io import SUITE_FILE_BY_METHOD, load_suite
 
 
 # ---------- fsm_model_io ----------
@@ -119,7 +116,7 @@ def test_kiss_rejects_malformed_line(tmp_path):
         load_kiss_fsm(str(kiss))
 
 
-# ---------- suite_io ----------
+# ---------- suite_io / prioritization.paths ----------
 
 def test_rebuild_path_follows_inputs_from_initial_state(toy_model_path):
     fsm = load_fsm(toy_model_path)

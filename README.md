@@ -31,14 +31,24 @@ markov-prototype/
 ├── requirements.txt          # dependências de execução
 ├── requirements-dev.txt      # + pytest
 ├── pytest.ini
+├── docs/
+│   └── heuristicas-e-metricas.md  # fórmulas, entradas/saídas, empates e referências
 ├── src/
 │   ├── run_benchmark.py        # ponto de entrada: executa o benchmark (ou parte dele)
-│   ├── process_instance.py     # processa uma instância de MEF e grava os CSVs
+│   ├── process_instance.py     # orquestra uma instância: lê, prioriza e grava
 │   ├── consolidate_results.py  # junta os tempos H1/H2 de todos os CSVs em um só
-│   ├── fsm_model_io.py         # lê e valida o modelo probabilístico (YAML)
-│   ├── plain_fsm_io.py         # lê fsm1.txt (MEF sem probabilidades) para validação cruzada
-│   ├── suite_io.py             # lê as suítes e reconstrói o caminho de cada caso
-│   └── h1_h2_core.py           # cálculo de H1, H2, distribuição estacionária e rankings
+│   ├── fsm_model_io.py         # [leitura] modelo probabilístico (YAML)
+│   ├── plain_fsm_io.py         # [leitura] fsm1.txt, para validação cruzada
+│   ├── suite_io.py             # [leitura] suítes de teste
+│   ├── results_io.py           # [gravação] CSV de resultados
+│   └── prioritization/         # [núcleo] cálculo, sem nenhuma leitura/gravação
+│       ├── model.py            #   estruturas FSM e TestCase
+│       ├── paths.py            #   caminho de cada caso na MEF
+│       ├── markov.py           #   matriz P e distribuição estacionária π
+│       ├── heuristics.py       #   Heuristic (base), H1 e H2
+│       ├── ranking.py          #   posições e regra de desempate
+│       ├── metrics.py          #   same_rank e medição de tempo
+│       └── prioritizer.py      #   aplica as heurísticas a uma suíte
 ├── tests/                    # testes automatizados (pytest)
 ├── examples/4-4-4/1/         # instância mínima (3 modelos) no mesmo formato do benchmark
 ├── data/
@@ -50,11 +60,12 @@ markov-prototype/
 | Arquivo | Responsabilidade |
 |---|---|
 | `run_benchmark.py` | Descobre as instâncias (opcionalmente filtrando por estrutura, instância, modelo ou método), chama o processamento de cada uma, apresenta o resumo e registra erros em `results/benchmark_errors.log`. |
-| `process_instance.py` | Processa uma única instância: identifica modelos YAML e suítes disponíveis, chama os módulos de leitura e cálculo e grava um CSV por modelo e método. Também pode ser executado diretamente. |
-| `fsm_model_io.py` | Carrega o YAML e o converte em um objeto `FSM`. Lê estados, estado inicial, estados finais e transições com probabilidades; valida a soma das probabilidades e confere `transition_matrix`, quando existe. |
-| `plain_fsm_io.py` | Lê o `fsm1.txt` opcional (MEF sem probabilidades) e compara sua estrutura com a do YAML. Serve só como validação cruzada. |
-| `suite_io.py` | Mapeia cada método ao arquivo de suíte, lê as sequências de entrada e reconstrói, a partir do estado inicial, as transições e os estados visitados por cada caso. Uma sequência inválida para a MEF gera erro de processamento. |
-| `h1_h2_core.py` | Lógica matemática: matriz de transição, distribuição estacionária (H2), pontuações H1 e H2 e posições nos rankings. Não lê nem grava arquivos. |
+| `process_instance.py` | Orquestra uma instância: identifica modelos YAML e suítes, chama leitura → `prioritization` → `results_io` e grava um CSV por modelo e método. Também pode ser executado diretamente. |
+| `fsm_model_io.py` | Carrega o YAML em um objeto `FSM`; valida a soma das probabilidades e confere `transition_matrix`, quando existe. |
+| `plain_fsm_io.py` | Lê o `fsm1.txt` opcional e compara sua estrutura com a do YAML (validação cruzada). |
+| `suite_io.py` | Mapeia cada método ao arquivo de suíte, lê as sequências e devolve os `TestCase` com o caminho reconstruído (via `prioritization.paths`). |
+| `results_io.py` | Monta as linhas do CSV, formata números e grava de forma atômica. |
+| `prioritization/` | Núcleo de cálculo: heurísticas (classes), distribuição estacionária, ranking e métricas. Não lê nem grava arquivos. Detalhes em [`docs/heuristicas-e-metricas.md`](docs/heuristicas-e-metricas.md). |
 | `consolidate_results.py` | Reúne os tempos H1/H2 de todos os CSVs gerados em `results/runtime_summary.csv`. |
 
 **Nomenclatura:** os identificadores do código estão em inglês (MEF = *FSM*); comentários e mensagens estão em português. Os nomes de arquivos do dataset (`tshnina.txt`, `markovmodels/`, …) são os do benchmark original e não foram alterados.
@@ -232,19 +243,16 @@ Execuções seguintes só leem arquivos novos. Outras opções: `--results DIR` 
 run_benchmark.py
         │ descobre as instâncias selecionadas
         ▼
-process_instance.py
-        │ seleciona o modelo YAML e a suíte de teste
-        ▼
-fsm_model_io.py ────────► carrega e valida a MEF probabilística
+process_instance.py          (orquestração)
         │
-suite_io.py ────────────► lê os casos e reconstrói estados/transições
+        ├─ LEITURA   fsm_model_io ─► FSM
+        │            suite_io     ─► TestCase[] (caminho via prioritization.paths)
+        │            plain_fsm_io ─► validação cruzada opcional
         │
-plain_fsm_io.py ────────► valida opcionalmente a estrutura com fsm1.txt
+        ├─ NÚCLEO    prioritization.prioritize(casos, fsm, [H1, H2])
+        │              para cada heurística: prepare → score → rank → tempo
         │
-h1_h2_core.py ──────────► calcula H1, H2 e as posições dos casos
-        │
-        ▼
-process_instance.py ────► grava um CSV por modelo e método
+        └─ GRAVAÇÃO  results_io ─► um CSV por modelo e método
 ```
 
 Para cada combinação de **modelo YAML + método da suíte**:
@@ -256,15 +264,18 @@ Para cada combinação de **modelo YAML + método da suíte**:
 5. Ordena os casos separadamente por cada pontuação e atribui as posições nos dois rankings.
 6. Grava o CSV.
 
-### As heurísticas
+### Heurísticas e métricas (resumo)
 
-**H1 — produto das probabilidades das transições.** Multiplica as probabilidades de todas as transições percorridas pela sequência de entrada: a probabilidade do caminho de transições, conforme o modelo.
+| | Fórmula | Classe |
+|---|---|---|
+| **H1** | H1(c) = p(t₁) · … · p(tₙ) — produto das probabilidades das transições percorridas | `TransitionProbabilityHeuristic` |
+| **H2** | H2(c) = π(s₀) · … · π(sₙ) — produto das probabilidades estacionárias dos estados visitados (com s₀ e repetições) | `StationaryStateHeuristic` |
+| **π** | π·P = π, Σπ = 1; estado sem saída recebe transição artificial para s₀ só nesse cálculo | `markov.compute_stationary_distribution` |
+| **same_rank** | `rank_h1 == rank_h2` | `metrics.same_rank` |
 
-**H2 — produto das probabilidades estacionárias dos estados visitados.** Calcula a distribuição estacionária π da cadeia de Markov e multiplica π(s) de cada estado visitado, incluindo repetições e o estado inicial.
+**Empates:** ordem decrescente de pontuação, posições únicas 1..N; pontuações exatamente iguais mantêm a ordem original da suíte (ordenação estável).
 
-Os casos são classificados em ordem decrescente de pontuação, separadamente para H1 e H2. Em caso de empate, a ordenação (estável) mantém a ordem original da suíte.
-
-**Estados sem transições de saída:** para calcular π, o código adiciona uma transição artificial de probabilidade 1 para o estado inicial, só na matriz usada nesse cálculo. Ela não altera o modelo original nem o cálculo de H1.
+Entradas, saídas, premissas, referências e como adicionar uma heurística nova: [`docs/heuristicas-e-metricas.md`](docs/heuristicas-e-metricas.md).
 
 ## 9. Reprodutibilidade
 
@@ -278,7 +289,7 @@ Os casos são classificados em ordem decrescente de pontuação, separadamente p
 pytest
 ```
 
-Os testes cobrem o cálculo de π, H1 e H2 em uma cadeia de 2 estados com valores conferidos à mão, o tratamento de empates e de estados sem saída, os leitores (YAML, `fsm1.txt`, suítes) e a execução ponta a ponta sobre `examples/`. Não dependem do dataset completo.
+Os testes cobrem o cálculo de π, H1 e H2 em uma cadeia de 2 estados com valores conferidos à mão, o ranking e o tratamento de empates, estados sem saída, uma heurística personalizada plugada em `prioritize`, as métricas, os leitores (YAML, `fsm1.txt`, suítes) e a execução ponta a ponta sobre `examples/`. Não dependem do dataset completo.
 
 ## 11. Premissas e limitações
 

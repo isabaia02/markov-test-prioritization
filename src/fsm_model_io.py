@@ -33,19 +33,9 @@ presente, é usada apenas como conferência: se divergir do que "transitions"
 produz, um aviso é gerado (e o valor de "transitions" prevalece).
 """
 
-from dataclasses import dataclass, field
-
 import yaml
 
-
-@dataclass
-class FSM:
-    states: list
-    initial_state: str
-    final_states: set
-    # id -> {"source", "target", "probability", "input", "output"}
-    transitions: dict
-    warnings: list = field(default_factory=list)
+from prioritization.model import FSM
 
 
 def load_fsm(file_path):

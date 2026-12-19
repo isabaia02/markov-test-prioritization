@@ -41,7 +41,6 @@ Use --overwrite para forçar o reprocessamento.
 """
 
 import argparse
-import csv
 import glob
 import os
 import re
@@ -50,8 +49,9 @@ import time
 
 from fsm_model_io import load_fsm
 from plain_fsm_io import load_kiss_fsm, validate_against_fsm
+from prioritization import default_heuristics, prioritize
+from results_io import build_rows, csv_fields, write_csv
 from suite_io import SUITE_FILE_BY_METHOD, load_test_cases
-from h1_h2_core import compute_stationary_distribution, prioritize
 
 # Raiz do projeto e pastas padrão, independentes do diretório de onde o script roda.
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -59,30 +59,6 @@ DEFAULT_DATA_ROOT = os.path.join(PROJECT_ROOT, "data", "mefs-markov")
 DEFAULT_RESULTS_ROOT = os.path.join(PROJECT_ROOT, "results")
 
 DOCUMENTED_METHODS = ["H", "HSI", "P", "W"]
-
-CSV_FIELDS = [
-    "model_file", "suite_method", "suite_file",
-    "processing_time_s", "h1_time_s", "h2_time_s",
-    "id", "input_sequence", "transition_sequence", "state_sequence",
-    "score_h1", "rank_h1", "score_h2", "rank_h2", "same_rank",
-]
-
-
-def format_decimal(value):
-    """Formata valores decimais da saída com duas casas."""
-    return f"{value:.2f}"
-
-
-def format_time(value):
-    """Tempos em segundos com 9 casas (nanossegundos), para não virarem 0.00."""
-    return f"{value:.9f}"
-
-
-def format_score(value):
-    """Evita que pontuações pequenas e não nulas sejam exibidas como zero."""
-    if value != 0 and round(float(value), 2) == 0:
-        return f"{value:.2e}"
-    return format_decimal(value)
 
 
 def default_output_dir(instance_dir, results_root=DEFAULT_RESULTS_ROOT):
@@ -94,97 +70,38 @@ def default_output_dir(instance_dir, results_root=DEFAULT_RESULTS_ROOT):
     return os.path.join(results_root, structure, instance)
 
 
-def build_output(model_name, method, suite_file, elapsed_s, results,
-                 h1_time_s, h2_time_s, fsm_warnings, pi_warnings, cross_warnings):
-    cases = []
-    for r in results:
-        cases.append({
-            "id": r.id,
-            "input_sequence": r.input_sequence,
-            "transition_sequence": r.transition_sequence,
-            "state_sequence": r.state_sequence,
-            "score_h1": r.score_h1,
-            "rank_h1": r.rank_h1,
-            "score_h2": r.score_h2,
-            "rank_h2": r.rank_h2,
-            "same_rank": r.rank_h1 == r.rank_h2,
-        })
-
-    return {
-        "model_file": model_name,
-        "suite_method": method,
-        "suite_file": suite_file,
-        "processing_time_s": elapsed_s,
-        "h1_time_s": h1_time_s,
-        "h2_time_s": h2_time_s,
-        "test_case_count": len(cases),
-        "fsm_warnings": fsm_warnings,
-        "stationary_distribution_warnings": pi_warnings,
-        "fsm1_cross_validation_warnings": cross_warnings,
-        "test_cases": cases,
-    }
-
-
-def write_csv(output, path):
-    fixed_columns = {
-        "model_file": output["model_file"],
-        "suite_method": output["suite_method"],
-        "suite_file": output["suite_file"],
-        "processing_time_s": format_time(output["processing_time_s"]),
-        "h1_time_s": format_time(output["h1_time_s"]),
-        "h2_time_s": format_time(output["h2_time_s"]),
-    }
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
-        w.writeheader()
-        for case in output["test_cases"]:
-            row = dict(fixed_columns)
-            row.update({
-                "id": case["id"],
-                "input_sequence": case["input_sequence"],
-                "transition_sequence": "-".join(case["transition_sequence"]),
-                "state_sequence": "-".join(case["state_sequence"]),
-                "score_h1": format_score(case["score_h1"]),
-                "rank_h1": case["rank_h1"],
-                "score_h2": format_score(case["score_h2"]),
-                "rank_h2": case["rank_h2"],
-                "same_rank": case["same_rank"],
-            })
-            w.writerow(row)
-
-
-def process_one(model_path, suite_path, method, fsm1_path=None):
-    """Processa 1 (modelo, método) e devolve o dicionário de saída pronto."""
+def process_one(model_path, suite_path, method, fsm1_path=None, heuristics=None):
+    """Processa 1 par (modelo, suíte): lê, prioriza e devolve um dict com
+    as linhas do CSV, as colunas e os avisos. Não grava nada."""
     start = time.perf_counter()
 
     fsm = load_fsm(model_path)
     cases = load_test_cases(suite_path, fsm)
-    pi_start = time.perf_counter()
-    pi, pi_warnings = compute_stationary_distribution(fsm)
-    pi_time = time.perf_counter() - pi_start
-    results, h1_time, h2_time = prioritize(cases, fsm, pi)
-    # pi só é usado por H2, então seu custo entra no tempo de H2.
-    h2_time += pi_time
+    result = prioritize(cases, fsm, heuristics or default_heuristics())
 
     cross_warnings = []
     if fsm1_path and os.path.isfile(fsm1_path):
-        plain_fsm = load_kiss_fsm(fsm1_path)
-        cross_warnings = validate_against_fsm(plain_fsm, fsm)
+        cross_warnings = validate_against_fsm(load_kiss_fsm(fsm1_path), fsm)
 
     elapsed = time.perf_counter() - start
 
-    return build_output(
-        model_name=os.path.basename(model_path),
-        method=method,
-        suite_file=os.path.basename(suite_path),
-        elapsed_s=elapsed,
-        results=results,
-        h1_time_s=h1_time,
-        h2_time_s=h2_time,
-        fsm_warnings=fsm.warnings,
-        pi_warnings=pi_warnings,
-        cross_warnings=cross_warnings,
-    )
+    warnings = list(fsm.warnings) + cross_warnings
+    for heuristic_warnings in result.warnings.values():
+        warnings.extend(heuristic_warnings)
+
+    return {
+        "rows": build_rows(
+            result,
+            model_file=os.path.basename(model_path),
+            method=method,
+            suite_file=os.path.basename(suite_path),
+            processing_time_s=elapsed,
+        ),
+        "fields": csv_fields(result.heuristic_names),
+        "processing_time_s": elapsed,
+        "test_case_count": len(result.cases),
+        "warnings": warnings,
+    }
 
 
 def available_methods(instance_dir):
@@ -302,17 +219,11 @@ def process_instance(instance_dir, model=None, method="all",
                     print(f"  [ERRO]    {os.path.basename(model_path)} / {met}: {e}")
                 continue
 
-            # escrita atômica: uma execução interrompida não deixa CSV truncado,
-            # que seria pulado (como "já existe") nas execuções seguintes.
-            tmp_path = output_path + ".tmp"
-            write_csv(output, tmp_path)
-            os.replace(tmp_path, output_path)
+            write_csv(output["rows"], output["fields"], output_path)
 
             done += 1
             if log:
-                n_warnings = (len(output["fsm_warnings"])
-                              + len(output["stationary_distribution_warnings"])
-                              + len(output["fsm1_cross_validation_warnings"]))
+                n_warnings = len(output["warnings"])
                 warning_note = f", {n_warnings} aviso(s)" if n_warnings else ""
                 print(f"  [FEITO]   {output_name}  "
                       f"({output['test_case_count']} casos, "
